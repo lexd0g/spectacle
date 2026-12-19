@@ -72,6 +72,10 @@
 #include <qobjectdefs.h>
 
 using namespace Qt::StringLiterals;
+using IMType = InlineMessageModel::Type;
+using IMSubType = InlineMessageModel::SubType;
+using IMControl = InlineMessageModel::Control;
+using IMBehavior = InlineMessageModel::Behavior;
 
 SpectacleCore *SpectacleCore::s_self = nullptr;
 static std::unique_ptr<KStatusNotifierItem> s_systemTrayIcon;
@@ -322,7 +326,7 @@ SpectacleCore::SpectacleCore(QObject *parent)
             qWarning().noquote() << message;
             auto viewer = ViewerWindow::instance();
             viewer->setVisible(true);
-            InlineMessageModel::instance()->push(InlineMessageModel::Error, uiMessage);
+            InlineMessageModel::instance()->push({.text = uiMessage, .type = IMType::Error});
             return;
         }
         }
@@ -552,20 +556,20 @@ SpectacleCore::SpectacleCore(QObject *parent)
             if (actions & ExportManager::CopyImage) {
                 auto text =
                     xi18nc("@info", "The screenshot was copied to the clipboard and saved as <link url=\"%1\">%2</link>", url.toString(), url.fileName());
-                InlineMessageModel::instance()->push(InlineMessageModel::Saved, text, url);
+                InlineMessageModel::instance()->push({.text = text, .data = url, .type = IMType::Positive, .subtype = IMSubType::Save, .controls = IMControl::OpenContainingFolder});
             } else if (actions & ExportManager::CopyPath) {
                 auto text = xi18nc("@info",
                                    "The screenshot has been saved as <link url=\"%1\">%2</link> and its location has been copied to clipboard",
                                    url.toString(),
                                    url.fileName());
-                InlineMessageModel::instance()->push(InlineMessageModel::Saved, text, url);
+                InlineMessageModel::instance()->push({.text = text, .data = url, .type = IMType::Positive, .subtype = IMSubType::Save, .controls = IMControl::OpenContainingFolder});
             } else {
                 auto text = xi18nc("@info", "The screenshot was saved as <link url=\"%1\">%2</link>", url.toString(), url.fileName());
-                InlineMessageModel::instance()->push(InlineMessageModel::Saved, text, url);
+                InlineMessageModel::instance()->push({.text = text, .data = url, .type = IMType::Positive, .subtype = IMSubType::Save, .controls = IMControl::OpenContainingFolder});
             }
         } else if (actions & ExportManager::CopyImage) {
             auto text = i18nc("@info", "The screenshot has been copied to the clipboard.");
-            InlineMessageModel::instance()->push(InlineMessageModel::Copied, text);
+            InlineMessageModel::instance()->push({.text = text, .type = IMType::Positive, .subtype = IMSubType::Copy, .behaviors = IMBehavior::Timeout});
         }
     };
     connect(exportManager, &ExportManager::imageExported, this, onImageExported);
@@ -599,14 +603,14 @@ SpectacleCore::SpectacleCore(QObject *parent)
                                    "The video has been saved as <link url=\"%1\">%2</link> and its location has been copied to clipboard",
                                    url.toString(),
                                    url.fileName());
-                InlineMessageModel::instance()->push(InlineMessageModel::Saved, text, url);
+                InlineMessageModel::instance()->push({.text = text, .data = url, .type = IMType::Positive, .subtype = IMSubType::Save, .controls = IMControl::OpenContainingFolder});
             } else {
                 auto text = xi18nc("@info", "The video was saved as <link url=\"%1\">%2</link>", url.toString(), url.fileName());
-                InlineMessageModel::instance()->push(InlineMessageModel::Saved, text, url);
+                InlineMessageModel::instance()->push({.text = text, .data = url, .type = IMType::Positive, .subtype = IMSubType::Save, .controls = IMControl::OpenContainingFolder});
             }
         } else if (actions & ExportManager::CopyPath) {
             auto text = i18nc("@info", "The video location has been copied to the clipboard.");
-            InlineMessageModel::instance()->push(InlineMessageModel::Copied, text);
+            InlineMessageModel::instance()->push({.text = text, .type = IMType::Positive, .subtype = IMSubType::Copy, .behaviors = IMBehavior::Timeout});
         }
     };
     connect(exportManager, &ExportManager::videoExported, this, onVideoExported);
@@ -631,22 +635,22 @@ SpectacleCore::SpectacleCore(QObject *parent)
             }
             return i18nc("@info", "Found QR code with binary content.");
         }(result);
-        InlineMessageModel::instance()->push(InlineMessageModel::Scanned, text, result);
+        InlineMessageModel::instance()->push({.text = text, .data = result, .type = IMType::Positive, .subtype = IMSubType::Scan});
     };
     connect(exportManager, &ExportManager::qrCodeScanned, this, onQRCodeScanned);
 
     auto onOcrTextRecognized = [this](const QString &text, const QStringList &languageCodes, bool success) {
         if (!success) {
-            InlineMessageModel::instance()->push(InlineMessageModel::Error, i18nc("@info", "Text extraction failed"));
+            InlineMessageModel::instance()->push({.text = i18nc("@info", "Text extraction failed"), .type = IMType::Error, .subtype = IMSubType::OCR});
             return;
         }
 
         if (text.isEmpty()) {
-            InlineMessageModel::instance()->push(InlineMessageModel::Copied, i18nc("@info", "No text found in the image"));
+            InlineMessageModel::instance()->push({.text = i18nc("@info", "No text found in the image"), .type = IMType::Information, .subtype = IMSubType::OCR});
             return;
         }
 
-        InlineMessageModel::instance()->push(InlineMessageModel::Copied, i18nc("@info", "Text extraction completed"));
+        InlineMessageModel::instance()->push({.text = i18nc("@info", "Text extraction completed"), .type = IMType::Positive, .subtype = IMSubType::OCR, .behaviors = IMBehavior::Timeout});
 
         // ensure program stays alive until the notification finishes.
         if (!m_eventLoopLocker) {
@@ -820,15 +824,12 @@ bool SpectacleCore::startOcrExtraction(const QString &languageCode)
     const bool hasCaptureWindows = !CaptureWindow::instances().isEmpty();
 
     if (hasCaptureWindows) {
-        auto selectionEditor = SelectionEditor::instance();
-        auto inlineMessages = InlineMessageModel::instance();
-
         m_ocrExportInProgress = true;
-        if (!selectionEditor->acceptSelection(ExportManager::UserAction)) {
-            m_ocrExportInProgress = false;
-            inlineMessages->push(InlineMessageModel::Error, i18nc("@info", "Please select a region before extracting text"));
-            return false;
-        }
+        // This shouldn't fail unless spectacle is run in an environment where
+        // there are no screens and the Qt platform plugin doesn't even have
+        // placeholders screens. Without real screens, Qt Wayland will still
+        // have a placeholder screen.
+        SelectionEditor::instance()->acceptSelection();
 
         QMetaObject::invokeMethod(
             this,
@@ -848,17 +849,18 @@ bool SpectacleCore::performOcrExtraction(const QString &languageCode)
     auto inlineMessages = InlineMessageModel::instance();
 
     if (!ocrManager->isAvailable()) {
-        inlineMessages->push(InlineMessageModel::Error, i18nc("@info", "OCR is not available."));
+        inlineMessages->push({.text = i18nc("@info", "OCR is not available."), .type = IMType::Error, .subtype = IMSubType::OCR});
         return false;
     }
 
-    const QImage image = m_annotationDocument->renderToImage();
+    syncExportImage();
+    const auto image = ExportManager::instance()->image();
     if (image.isNull()) {
-        inlineMessages->push(InlineMessageModel::Error, i18nc("@info", "No screenshot available."));
+        inlineMessages->push({.text = i18nc("@info", "No screenshot available."), .type = IMType::Error, .subtype = IMSubType::OCR});
         return false;
     }
 
-    inlineMessages->push(InlineMessageModel::Copied, i18nc("@info", "Extracting text from image..."));
+    inlineMessages->push({.text = i18nc("@info", "Extracting text from image..."), .type = IMType::Information, .subtype = IMSubType::OCR, .controls = IMControl::Busy, .behaviors = IMBehavior::Delay});
 
     if (languageCode.isEmpty()) {
         ocrManager->recognizeText(image);
@@ -1447,23 +1449,40 @@ void SpectacleCore::doNotify(ScreenCapture type, const ExportManager::Actions &a
 
     notifications.append(notification);
 
-    // a speaking message is prettier than a URL, special case for copy image/location to clipboard and the default pictures location
-    const QString &saveDirPath = saveUrl.adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash).path();
+    // a speaking message is prettier than a URL, special case for copy image/location to clipboard and the default pictures/screenshots location
+    const QUrl saveDirUrl = saveUrl.adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash);
+    const QString saveDirPath = saveDirUrl.path();
     const QString &saveFileName = saveUrl.fileName();
+
+    QUrl saveHighlightUrl = saveDirUrl;
+    // Magic URL fragment that lets Dolphin highlight that file within the given folder.
+    saveHighlightUrl.setFragment(QStringLiteral("select=%1").arg(saveFileName));
+    const QString saveHighlightHref = saveHighlightUrl.toString(QUrl::FullyEncoded);
 
     using Action = ExportManager::Action;
     if (type == ScreenCapture::Screenshot) {
         if (actions & Action::AnySave && !saveFileName.isEmpty()) {
             if (actions & Action::CopyPath) {
-                notification->setText(i18nc("%1 is the filename, %2 the path to the save location", "A screenshot was saved as '%1' to '%2' and the file path of the screenshot has been saved to your clipboard.",
-                                        saveFileName, saveDirPath));
+                notification->setText(
+                    i18nc("%1 is the filename, %2 the path to the save location",
+                          "A screenshot was saved as '%1' to '<a href='%2'>%3</a>' and the file path of the screenshot has been saved to your clipboard.",
+                          saveFileName,
+                          saveHighlightHref,
+                          saveDirPath));
             } else if (saveDirPath == QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)) {
+                notification->setText(
+                    i18nc("%1 is the filename", "A screenshot was saved as '%1' to your <a href='%2'>Pictures</a> folder.", saveFileName, saveHighlightHref));
+            } else if (saveDirUrl.matches(Settings::defaultImageSaveLocationValue(), QUrl::StripTrailingSlash)) {
                 notification->setText(i18nc("%1 is the filename",
-                                            "A screenshot was saved as '%1' to your Pictures folder.",
-                                            saveFileName));
+                                            "A screenshot was saved as '%1' to your <a href='%2'>Screenshots</a> folder.",
+                                            saveFileName,
+                                            saveHighlightHref));
             } else {
-                notification->setText(i18nc("%1 is the filename, %2 the path to the save location", "A screenshot was saved as '%1' to '%2'.",
-                                        saveFileName, saveDirPath));
+                notification->setText(i18nc("%1 is the filename, %2 the path to the save location",
+                                            "A screenshot was saved as '%1' to '<a href='%2'>%3</a>'.",
+                                            saveFileName,
+                                            saveHighlightHref,
+                                            saveDirPath));
             }
         } else if (actions & Action::CopyImage) {
             notification->setText(i18n("A screenshot was saved to your clipboard."));
@@ -1471,11 +1490,23 @@ void SpectacleCore::doNotify(ScreenCapture type, const ExportManager::Actions &a
     } else if (type == ScreenCapture::Recording && actions & Action::AnySave && !saveFileName.isEmpty()) {
         if (actions & Action::CopyPath) {
             notification->setText(
-                i18nc("%1 is the filename, %2 the path to the save location", "A recording was saved as '%1' to '%2' and the file path of the recording has been saved to your clipboard.", saveFileName, saveDirPath));
+                i18nc("%1 is the filename, %2 the path to the save location",
+                      "A recording was saved as '%1' to '<a href='%2'>%3</a>' and the file path of the recording has been saved to your clipboard.",
+                      saveFileName,
+                      saveHighlightHref,
+                      saveDirPath));
         } else if (saveDirPath == QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)) {
-            notification->setText(i18nc("%1 is the filename", "A recording was saved as '%1' to your Videos folder.", saveFileName));
+            notification->setText(
+                i18nc("%1 is the filename", "A recording was saved as '%1' to your <a href='%2'>Videos</a> folder.", saveFileName, saveHighlightHref));
+        } else if (saveDirUrl.matches(Settings::defaultVideoSaveLocationValue(), QUrl::StripTrailingSlash)) {
+            notification->setText(
+                i18nc("%1 is the filename", "A recording was saved as '%1' to your <a href='%2'>Screencasts</a> folder.", saveFileName, saveHighlightHref));
         } else {
-            notification->setText(i18nc("%1 is the filename, %2 the path to the save location", "A recording was saved as '%1' to '%2'.", saveFileName, saveDirPath));
+            notification->setText(i18nc("%1 is the filename, %2 the path to the save location",
+                                        "A recording was saved as '%1' to '<a href='%2'>%3</a>'.",
+                                        saveFileName,
+                                        saveHighlightHref,
+                                        saveDirPath));
         }
     }
 
@@ -1652,12 +1683,12 @@ void SpectacleCore::initCaptureWindows(CaptureWindow::Mode mode)
 
     auto engine = getQmlEngine();
     const auto screens = qApp->screens();
+    const auto baseImage = m_annotationDocument->baseImage();
+    const QRectF imageRect{ImageMetaData::logicalXY(baseImage), baseImage.deviceIndependentSize()};
     for (auto *screen : screens) {
         const auto screenRect = Geometry::mapFromPlatformRect(screen->geometry(), screen->devicePixelRatio());
         // Don't show windows for screens that don't have an image.
-        if (!m_videoMode
-            && !m_annotationDocument->baseImage().isNull()
-            && !screenRect.intersects(m_annotationDocument->canvasRect())) {
+        if (!m_videoMode && !baseImage.isNull() && !screenRect.intersects(imageRect)) {
             continue;
         }
         m_captureWindows.emplace_back(CaptureWindow::makeUnique(mode, screen, engine));
